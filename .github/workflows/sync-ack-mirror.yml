@@ -1,0 +1,79 @@
+name: Sync ACK mirror
+
+on:
+  schedule:
+    # Daily 03:17 UTC / 10:17 WIB.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ack-mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror ACK branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      ACK_URL: https://android.googlesource.com/kernel/common
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Mirror android14-6.1 and android14-6.1-lts from ACK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          df -h .
+
+          git init --bare mirror.git
+          cd mirror.git
+          git config gc.auto 0
+          git remote add ack "$ACK_URL"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          for branch in android14-6.1-lts android14-6.1; do
+            echo "::group::Sync $branch"
+
+            ack_sha="$(git ls-remote ack "refs/heads/$branch" | awk '{print $1}')"
+            origin_sha="$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')"
+
+            if [ -z "$ack_sha" ]; then
+              echo "::error::ACK branch $branch not found"
+              exit 1
+            fi
+
+            echo "ACK:    $ack_sha"
+            echo "Mirror: ${origin_sha:-<missing>}"
+
+            if [ "$ack_sha" = "$origin_sha" ]; then
+              echo "Already in sync."
+              echo "::endgroup::"
+              continue
+            fi
+
+            git fetch --progress ack "+refs/heads/$branch:refs/remotes/ack/$branch"
+
+            if [ -n "$origin_sha" ]; then
+              git fetch --progress origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+              if ! git merge-base --is-ancestor "refs/remotes/origin/$branch" "refs/remotes/ack/$branch"; then
+                echo "::error::$branch is not a fast-forward from the mirror to ACK; refusing to rewrite the backup"
+                exit 1
+              fi
+            fi
+
+            git push --progress origin "refs/remotes/ack/$branch:refs/heads/$branch"
+
+            pushed_sha="$(git ls-remote origin "refs/heads/$branch" | awk '{print $1}')"
+            if [ "$pushed_sha" != "$ack_sha" ]; then
+              echo "::error::$branch verification failed: mirror=$pushed_sha ack=$ack_sha"
+              exit 1
+            fi
+
+            echo "Synced $branch to $ack_sha"
+            df -h .
+            echo "::endgroup::"
+          done
