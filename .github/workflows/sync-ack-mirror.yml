@@ -63,6 +63,37 @@ jobs:
                 echo "::error::$branch is not a fast-forward from the mirror to ACK; refusing to rewrite the backup"
                 exit 1
               fi
+              range="refs/remotes/origin/$branch..refs/remotes/ack/$branch"
+            else
+              range="refs/remotes/ack/$branch"
+            fi
+
+            # GitHub rejects a single initial push of this history (the
+            # android14-6.1-lts pack is about 3.3 GiB and the connection is
+            # dropped around 2 GiB), so seed a missing branch by pushing
+            # first-parent checkpoints first. Each checkpoint is an ancestor
+            # of the ACK tip, so the branch only ever fast-forwards and the
+            # final hash still matches ACK exactly.
+            mapfile -t commits < <(git rev-list --first-parent --reverse "$range")
+            total="${#commits[@]}"
+            echo "First-parent commits to mirror: $total"
+
+            if [ -z "$origin_sha" ] && [ "$total" -gt 20000 ]; then
+              chunk_size=$(( (total + 15) / 16 ))
+            elif [ "$total" -gt 50000 ]; then
+              chunk_size=20000
+            else
+              chunk_size="$total"
+            fi
+
+            if [ "$chunk_size" -gt 0 ] && [ "$chunk_size" -lt "$total" ]; then
+              for ((i = chunk_size - 1; i < total; i += chunk_size)); do
+                checkpoint="${commits[$i]}"
+                if [ "$checkpoint" != "$ack_sha" ]; then
+                  echo "Pushing checkpoint $((i + 1))/$total: $checkpoint"
+                  git push --progress origin "$checkpoint:refs/heads/$branch"
+                fi
+              done
             fi
 
             git push --progress origin "refs/remotes/ack/$branch:refs/heads/$branch"
