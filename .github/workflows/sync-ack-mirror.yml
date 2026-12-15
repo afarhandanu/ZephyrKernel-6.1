@@ -35,6 +35,17 @@ jobs:
           git remote add ack "$ACK_URL"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
+          # Seed the bare repo from the mirror itself first. The runner is
+          # ephemeral and nothing is cached between runs, but with the
+          # mirror's objects present locally, fetching from ACK only
+          # transfers the new delta instead of the full history every day.
+          for branch in android14-6.1-lts android14-6.1; do
+            if [ -n "$(git ls-remote origin "refs/heads/$branch")" ]; then
+              echo "Seeding from mirror branch $branch"
+              git fetch --progress origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+            fi
+          done
+
           for branch in android14-6.1-lts android14-6.1; do
             echo "::group::Sync $branch"
 
@@ -58,7 +69,6 @@ jobs:
             git fetch --progress ack "+refs/heads/$branch:refs/remotes/ack/$branch"
 
             if [ -n "$origin_sha" ]; then
-              git fetch --progress origin "+refs/heads/$branch:refs/remotes/origin/$branch"
               if ! git merge-base --is-ancestor "refs/remotes/origin/$branch" "refs/remotes/ack/$branch"; then
                 echo "::error::$branch is not a fast-forward from the mirror to ACK; refusing to rewrite the backup"
                 exit 1
